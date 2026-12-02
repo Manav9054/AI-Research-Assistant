@@ -1,0 +1,9 @@
+gradio
+pymupdf
+sentence-transformers
+chromadb
+numpy
+langgraph
+requests
+openai
+python-dotenv

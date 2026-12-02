@@ -1,0 +1,32 @@
+# Virtual environment
+venv/
+.venv/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+
+# Environment variables and API keys
+.env
+.env.*
+
+# Local databases
+*.db
+*.sqlite3
+
+# Generated research data
+data/
+chroma_db/
+
+# Generated reports
+reports/
+
+# Model files
+models/
+
+# IDE settings
+.vscode/
+
+# Operating system files
+.DS_Store
+Thumbs.db
