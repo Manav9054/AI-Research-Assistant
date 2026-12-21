@@ -57,7 +57,12 @@ def research_assistant(question, pdf_files):
         store_message = store_embeddings(all_chunks, embeddings)
 
         # Step 4: Retrieve relevant research evidence
-        retrieved_chunks = retrieve_relevant_chunks(clean_question)
+        # Search only the papers uploaded for this question, not earlier uploads
+        current_sources = [chunk.get("source") for chunk in all_chunks]
+        retrieved_chunks = retrieve_relevant_chunks(
+            clean_question,
+            sources=current_sources
+        )
 
         # Step 5: Prepare shared agent state
         initial_state = {
@@ -110,29 +115,21 @@ def research_assistant(question, pdf_files):
 
         print("\n========== END DIAGNOSTICS ==========")
 
-        saved_line = (
-            f"Saved Report File: {saved_report_path.name}\n\n"
-            if saved_report_path is not None
-            else ""
-        )
-
         embedding_count = len(embeddings) if hasattr(embeddings, "__len__") else 0
 
-        return (
-            "AI RESEARCH ASSISTANT - RESEARCH SUMMARY\n"
-            "========================================\n\n"
-            f"Research Question: {clean_question}\n\n"
-            f"Uploaded PDF Documents: {len(file_list)}\n\n"
-            f"Text Chunks Created: {len(all_chunks)}\n\n"
-            f"Embeddings Generated: {embedding_count}\n\n"
-            f"Retrieved Evidence Passages: {len(retrieved_chunks)}\n\n"
-            f"{store_message}\n\n"
-            f"{saved_line}"
-            "========================================\n"
-            "FINAL RESEARCH REPORT\n"
-            "========================================\n\n"
-            f"{final_report}"
-        )
+        summary = [
+            "## Research Summary",
+            "",
+            f"- **Uploaded papers:** {len(file_list)}",
+            f"- **Text chunks created:** {len(all_chunks)}",
+            f"- **Embeddings generated:** {embedding_count}",
+            f"- **Evidence passages retrieved:** {len(retrieved_chunks)}",
+            f"- **Database:** {store_message}"
+        ]
+        if saved_report_path is not None:
+            summary.append(f"- **Saved report:** `{saved_report_path.name}`")
+
+        return "\n".join(summary) + "\n\n---\n\n" + final_report
 
     except Exception as error:
         return (
@@ -168,10 +165,10 @@ with gr.Blocks(title="AI Research Assistant") as app:
         variant="primary"
     )
 
-    output = gr.Textbox(
-        label="AI Research Report",
-        lines=30,
-        max_lines=40
+    gr.Markdown("### AI Research Report")
+    output = gr.Markdown(
+        "Your report will appear here.",
+        line_breaks=True
     )
 
     submit_button.click(
