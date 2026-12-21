@@ -55,6 +55,11 @@ def store_embeddings(text_chunks, embeddings):
     if not documents:
         return "No non-empty text chunks available to store."
 
+    # Remove older chunks of the same papers, so a re-uploaded file never mixes
+    # with an earlier version of itself.
+    current_sources = sorted({item["source"] for item in metadatas})
+    collection.delete(where={"source": {"$in": current_sources}})
+
     collection.upsert(
         ids=ids,
         documents=documents,

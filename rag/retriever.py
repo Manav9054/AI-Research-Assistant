@@ -18,7 +18,90 @@ def _cosine_similarity(vec_a, vec_b):
     return float(np.dot(a, b) / (norm_a * norm_b))
 
 
-def retrieve_relevant_chunks(question, top_k=5, candidate_multiplier=3):
+# Only filter obvious reference list headers, avoiding overly broad keywords
+# like "doi.org" or "proceedings of the" that can appear in valid body text.
+REFERENCE_MARKERS = (
+    "\nreferences\n",
+    "\nbibliography\n",
+    "references\n\n",
+    "bibliography\n\n"
+)
+
+
+def _is_reference_list(document):
+    doc_lower = document.lower()
+    return doc_lower.strip() in {"references", "bibliography"} or any(
+        marker in doc_lower for marker in REFERENCE_MARKERS
+    )
+
+
+def _query_candidates(query_vec, n_results, source=None):
+    """Return ranked, de-duplicated passages, optionally from one paper only."""
+    query_args = {
+        "query_embeddings": [query_vec],
+        "n_results": n_results,
+        "include": ["documents", "distances", "metadatas", "embeddings"]
+    }
+    if source is not None:
+        query_args["where"] = {"source": source}
+
+    results = collection.query(**query_args)
+
+    documents = (results.get("documents") or [[]])[0]
+    distances = (results.get("distances") or [[]])[0]
+    metadatas = (results.get("metadatas") or [[]])[0]
+    stored = results.get("embeddings")
+    embeddings = stored[0] if stored is not None and len(stored) > 0 else []
+
+    if not documents:
+        return []
+
+    # Reuse stored ChromaDB embeddings when available; encode only if needed.
+    if len(embeddings) != len(documents) or any(emb is None for emb in embeddings):
+        embeddings = generate_embeddings(documents)
+
+    candidates = []
+    seen_documents = set()
+
+    for document, distance, metadata, embedding in zip(
+        documents, distances, metadatas, embeddings
+    ):
+        if not document or not document.strip() or _is_reference_list(document):
+            continue
+
+        key = " ".join(document.lower().split())
+        if key in seen_documents:
+            continue
+
+        if any(
+            _cosine_similarity(embedding, item["embedding"]) > SIMILARITY_THRESHOLD
+            for item in candidates
+        ):
+            continue
+
+        seen_documents.add(key)
+        metadata = metadata or {}
+        candidates.append({
+            "text": document,
+            "distance": distance,
+            "source": metadata.get("source", "Unknown source"),
+            "page_number": metadata.get("page_number", "Unknown page"),
+            "embedding": embedding
+        })
+
+    candidates.sort(key=lambda item: item["distance"])
+    return candidates
+
+
+def retrieve_relevant_chunks(
+    question, top_k=5, candidate_multiplier=3, sources=None
+):
+    """Retrieve the passages most relevant to the question.
+
+    When `sources` is given, only those papers are searched, and every one of
+    them contributes its best passage before the remaining places are filled
+    by overall relevance.
+    """
     if not question or not isinstance(question, str) or not question.strip():
         return []
 
@@ -40,84 +123,26 @@ def retrieve_relevant_chunks(question, top_k=5, candidate_multiplier=3):
     )
 
     n_results = min(top_k * candidate_multiplier, total_chunks)
+    paper_names = list(dict.fromkeys(sources or []))
 
-    results = collection.query(
-        query_embeddings=[query_vec],
-        n_results=n_results,
-        include=["documents", "distances", "metadatas", "embeddings"]
-    )
-
-    documents_list = (results.get("documents") or [[]])[0]
-    distances_list = (results.get("distances") or [[]])[0]
-    metadatas_list = (results.get("metadatas") or [[]])[0]
-    embeddings_list = (results.get("embeddings") or [[]])[0]
-
-    if not documents_list:
-        return []
-
-    # Only filter obvious reference list headers, avoiding overly broad keywords
-    # like "doi.org" or "proceedings of the" that can appear in valid body text.
-    reference_markers = (
-        "\nreferences\n",
-        "\nbibliography\n",
-        "references\n\n",
-        "bibliography\n\n"
-    )
-
-    # Reuse stored ChromaDB embeddings when available; fallback to encoding only if needed.
-    has_stored_embeddings = (
-        len(embeddings_list) == len(documents_list)
-        and all(emb is not None and len(emb) > 0 for emb in embeddings_list)
-    )
-    fallback_embeddings = (
-        [] if has_stored_embeddings else generate_embeddings(documents_list)
-    )
-
-    retrieved_chunks = []
-    seen_documents = set()
-    seen_embeddings = []
-
-    for i, document in enumerate(documents_list):
-        if not document or not document.strip():
-            continue
-
-        normalized_doc_key = " ".join(document.lower().split())
-        if normalized_doc_key in seen_documents:
-            continue
-
-        doc_lower = document.lower()
-        if doc_lower.strip() in {"references", "bibliography"} or any(
-            marker in doc_lower for marker in reference_markers
-        ):
-            continue
-
-        doc_embedding = (
-            embeddings_list[i]
-            if has_stored_embeddings
-            else fallback_embeddings[i]
+    if paper_names:
+        per_paper = [
+            _query_candidates(query_vec, n_results, source=name)
+            for name in paper_names
+        ]
+        selected = [items[0] for items in per_paper if items]
+        remaining = sorted(
+            (item for items in per_paper for item in items[1:]),
+            key=lambda item: item["distance"]
         )
+        limit = max(top_k, len(selected))
+        selected.extend(remaining[:limit - len(selected)])
+    else:
+        selected = _query_candidates(query_vec, n_results)[:top_k]
 
-        is_duplicate = any(
-            _cosine_similarity(doc_embedding, existing_emb) > SIMILARITY_THRESHOLD
-            for existing_emb in seen_embeddings
-        )
+    selected.sort(key=lambda item: item["distance"])
 
-        if is_duplicate:
-            continue
-
-        seen_documents.add(normalized_doc_key)
-        seen_embeddings.append(doc_embedding)
-
-        metadata = metadatas_list[i] if i < len(metadatas_list) and metadatas_list[i] else {}
-        distance = distances_list[i] if i < len(distances_list) else 0.0
-
-        retrieved_chunks.append({
-            "text": document,
-            "distance": distance,
-            "source": metadata.get("source", "Unknown source"),
-            "page_number": metadata.get("page_number", "Unknown page")
-        })
-
-    retrieved_chunks.sort(key=lambda x: x["distance"])
-
-    return retrieved_chunks[:top_k]
+    return [
+        {key: value for key, value in item.items() if key != "embedding"}
+        for item in selected
+    ]
